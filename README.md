@@ -60,7 +60,7 @@ chips.
 
 | Method | Description |
 |---|---|
-| `getVersion()` | Engine version, e.g. `{ version: "1.15.0" }` |
+| `getVersion()` | Engine version, e.g. `{ version: "1.20.0" }` |
 | `getDatabases()` | Lists databases attached to the engine |
 | `getDatabaseSchema(databaseName)` | Table and column metadata for a database |
 | `getLicense()` / `putLicense(licenseKey)` | Read / install the engine license |

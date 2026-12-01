@@ -4,7 +4,7 @@ Thanks for your interest in contributing! This is the TypeScript client (`@datal
 
 ## Getting set up
 
-You need Node 18 or newer.
+You need Node 20 or newer.
 
 ```bash
 git clone https://github.com/<your-fork>/datalathe-client-javascript.git
@@ -24,7 +24,7 @@ Tests use Vitest and mock HTTP — no running backend is required.
 
 ## Supported Node versions
 
-Node 18, 20, and 22. CI runs against all three — please make sure your change works on all of them.
+Node 20 and 22. CI runs against both — please make sure your change works on both of them.
 
 ## Making a change
 

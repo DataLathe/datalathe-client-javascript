@@ -32,12 +32,14 @@ console.log(results.get(0)?.result);
 - `options.fetch` — Custom fetch implementation
 - `options.headers` — Default headers for all requests
 - `options.timeout` — Request timeout in ms (default: 30000). Chip creation can take minutes for large datasets; raise this (e.g. `600000`) when creating chips synchronously.
-- `options.retryOn429` — Retry requests rejected with HTTP 429 (default: `true`)
-- `options.maxRetries` — Maximum number of 429 retries after the initial attempt (default: `3`)
+- `options.retryOn429` — Retry requests rejected with HTTP 429, or with HTTP 503 and a `Retry-After` of at most 30 seconds (default: `true`)
+- `options.maxRetries` — Maximum number of retries after the initial attempt, shared by 429 and 503 responses (default: `3`)
 
-When the engine sheds load it returns HTTP 429 with a `Retry-After` header, having done no work on the request, so the client transparently retries 429 responses for every method (up to 3 attempts by default, honoring `Retry-After`, with exponential backoff when the header is absent). Network errors are never retried. If retries are exhausted, the final 429 surfaces as a normal `DatalatheApiError`.
+When the engine sheds load it returns HTTP 429 with a `Retry-After` header, having done no work on the request, so the client transparently retries 429 responses for every method (up to 3 retries after the initial attempt by default, honoring `Retry-After`, with exponential backoff when the header is absent). Network errors are never retried. If retries are exhausted, the final 429 surfaces as a normal `DatalatheApiError`.
 
-The API is grouped into namespaces on the client instance: `client.chips`, `client.queries`, `client.connections`, `client.ai`, and `client.profiler`, plus a few top-level methods.
+The client retries an HTTP 503 the same way, under the same retry budget, only when the response carries a `Retry-After` header with a whole number of seconds from 0 through 30. An engine that is shutting down during a deploy answers new ingest requests with such a 503 (`SHUTTING_DOWN`, `Retry-After: 5`) before doing any work, and the retry reaches the replacement engine. A 503 with a longer `Retry-After` (for example `LICENSE_UNAVAILABLE`, `Retry-After: 60`), a value that isn't a whole number of seconds, or no `Retry-After` header surfaces at once as a `DatalatheApiError`. Setting `retryOn429: false` or `maxRetries: 0` turns off both kinds of retry.
+
+The API is grouped into namespaces on the client instance: `client.chips`, `client.series`, `client.queries`, `client.connections`, `client.ai`, and `client.profiler`, plus a few top-level methods.
 
 ### Correlation IDs
 
@@ -49,6 +51,10 @@ await scoped.chips.create(/* ... */);
 The copy shares the client's transport, so create one per request. Valid IDs
 match `[A-Za-z0-9._:-]{1,128}`; null, blank or invalid IDs leave requests
 untagged and never throw. Ingest jobs and chip metadata expose `correlationId`.
+`client.chips.search(undefined, undefined, undefined, requestId)` lists the
+chips a request created, and `listIngestJobs()` entries carry the ID, so one
+value traces a request through your logs, the engine's logs, its jobs and its
+chips.
 
 ## Top-level methods
 
@@ -77,7 +83,7 @@ untagged and never throw. Ingest jobs and chip metadata expose `correlationId`.
 | `resumeIngestJob(jobId)` | Resume a failed, checkpointed ingest job |
 | `list({ limit?, offset? })` | List chips with metadata and tags (paginated) |
 | `get(chipId)` | Fetch one chip; throws `ChipNotFoundError` when absent |
-| `search(tableName?, partitionValue?, tag?)` | Search chips by table, partition value, or `key:value` tag (e.g. `env:production`) |
+| `search(tableName?, partitionValue?, tag?, correlationId?)` | Search chips by table, partition value, `key:value` tag (e.g. `env:production`), or the correlation ID they were created under (engine 1.21.0+) |
 | `query(chipIds, query)` | Run one read-only SQL statement against the chips' raw catalogs (`<sub_chip_id>.main.<table>`, hyphens → underscores, `s_`-prefixed when the id doesn't start with a letter; engine 1.11+); returns `{ columns, rows, truncated }`, capped by the engine's `max_result_rows` |
 | `addTags(chipId, tags)` / `deleteTag(chipId, key)` | Manage chip tags |
 | `delete(chipId)` | Delete a chip |
@@ -95,6 +101,36 @@ const { jobId } = await client.chips.createAsync({
 const job = await client.chips.waitForIngest(jobId, { timeoutMs: 1800000 });
 console.log(job.rowsIngested);
 ```
+
+## `client.series` — read chip collections
+
+A series is a named collection that holds the current chip for each table and
+partition, for example every chip of one tenant. Requires engine 1.24.0 or
+later with a chip manager.
+
+```ts
+const { series } = await client.series.list({ prefix: "12" });
+
+const view = await client.series.slots("1234");
+for (const table of view.tables) {
+  console.log(table.tableName, table.slots.length);
+}
+
+const result = await client.queries.generateReport(
+  [client.series.reference("1234")],
+  ["SELECT COUNT(*) FROM loan04"],
+);
+```
+
+| Method | Description |
+|---|---|
+| `list({ prefix, limit, cursor })` | Lists series by ID. Pass `nextCursor` back as `cursor` for the next page. |
+| `slots(seriesId, { at, major, table, partition, tables })` | Returns each table's contract columns and the chip that holds each partition. |
+| `reference(seriesId, { table, partition, major, at })` | Builds the reference that a report, AI, or chip query accepts in place of a chip ID. |
+
+`slots` returns an `asOf` token. Pass it as `at`, to `slots` or to `reference`,
+to read exactly that state later. The call fails if a chip in that view was
+deleted or expired in the meantime.
 
 ## `client.queries` — run SQL against chips
 
